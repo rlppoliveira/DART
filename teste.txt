@@ -1,0 +1,20 @@
+Título: Relatório de Projeto — Sistema de Assistência Inteligente
+
+Introdução:
+Este documento descreve um projeto piloto para implementar um sistema de assistência inteligente capaz de responder a perguntas com base em documentos internos. O objetivo principal é melhorar a eficiência na pesquisa de informação e reduzir o tempo gasto em tarefas repetitivas.
+
+Equipa:
+- Roberto Silva — Responsável pelo desenvolvimento técnico
+- Ana Martins — Análise de requisitos
+- João Pereira — Infraestrutura e segurança
+
+Orçamento:
+O orçamento inicial previsto para o projeto é de 25.000€, incluindo custos de software, formação e horas de desenvolvimento.
+
+Prazos:
+- Fase 1: Prova de conceito — 2 semanas
+- Fase 2: Integração com sistemas internos — 4 semanas
+- Fase 3: Testes e validação — 3 semanas
+
+Conclusão:
+O projeto tem potencial para reduzir o tempo de pesquisa de informação em mais de 40%. A implementação gradual permitirá validar o impacto antes de uma adoção mais ampla.
