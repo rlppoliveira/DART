@@ -6,12 +6,21 @@ from langchain_chroma import Chroma
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
 
-from langchain_community.retrievers import BM25Retriever
+from langchain_community.retrievers import BM25Retriever  # Lexical search retriever
 
+# PRO reranker module
+from reranking.reranker import LLMReranker
+
+# Context compression PRO
+from processing.context_compressor import ContextCompressor
+
+
+# Paths for documents and vector database
 DOCUMENTS_FOLDER = "C:/Users/Roberto/Documents/AI Assistance/"
 DB_FOLDER = "embeddings/"
 
 
+# Normalize text to avoid encoding issues from PDFs/DOCX
 def normalize_text(text):
     try:
         return text.encode("latin1").decode("utf-8")
@@ -19,37 +28,34 @@ def normalize_text(text):
         return text
 
 
-# ⚡ Correção + expansão com Mistral (estável)
+# Query correction + semantic expansion using Mistral
 def process_query(query):
     llm = ChatOllama(model="mistral", temperature=0)
 
     prompt = f"""
-Reformula a pergunta em português de Portugal.
+Rewrite the question in European Portuguese.
 
-Tarefas:
-1. Corrige a pergunta.
-2. Reescreve de forma clara.
-3. Cria 2 variações semânticas equivalentes.
+Tasks:
+1. Correct the question.
+2. Rewrite it clearly.
+3. Create 2 semantically equivalent variations.
 
-Pergunta original: {query}
+Original question: {query}
 
-Formato da resposta:
-Linha 1: pergunta corrigida
-Linha 2: variação 1
-Linha 3: variação 2
+Response format:
+Line 1: corrected question
+Line 2: variation 1
+Line 3: variation 2
 
-IMPORTANTE:
-- Não uses etiquetas como <linha1>, <linha2>, <linha3>.
-- Não uses títulos como "Pergunta corrigida:".
-- Responde apenas com as três linhas de texto, sem explicações.
+IMPORTANT:
+- Do NOT use labels or titles.
+- Respond ONLY with the three lines.
 """
 
     result = llm.invoke(prompt).content.strip()
 
-    # Separar linhas
     lines = [l.strip() for l in result.split("\n") if l.strip()]
 
-    # Garantir 3 linhas
     while len(lines) < 3:
         lines.append(lines[-1])
 
@@ -61,11 +67,12 @@ IMPORTANTE:
     return corrected, full_query
 
 
+# Load all documents from the folder
 def load_documents():
-    ficheiros = os.listdir(DOCUMENTS_FOLDER)
+    files = os.listdir(DOCUMENTS_FOLDER)
     docs = []
 
-    for file in ficheiros:
+    for file in files:
         path = os.path.join(DOCUMENTS_FOLDER, file)
 
         if file.endswith(".pdf"):
@@ -86,11 +93,13 @@ def load_documents():
     return docs
 
 
+# Create vector database (Chroma)
 def create_vector_db(docs):
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=300,
         chunk_overlap=30
     )
+
     chunks = splitter.split_documents(docs)
 
     embeddings = OllamaEmbeddings(model="nomic-embed-text")
@@ -104,6 +113,7 @@ def create_vector_db(docs):
     return vectordb
 
 
+# Load existing vector database
 def load_vector_db():
     embeddings = OllamaEmbeddings(model="nomic-embed-text")
     return Chroma(
@@ -112,7 +122,7 @@ def load_vector_db():
     )
 
 
-# 🔥 HÍBRIDO MANUAL (BM25 + Chroma)
+# Hybrid retrieval (semantic + lexical)
 def hybrid_search(query, semantic_retriever, bm25):
     sem_docs = semantic_retriever.invoke(query)
     lex_docs = bm25.invoke(query)
@@ -125,42 +135,39 @@ def hybrid_search(query, semantic_retriever, bm25):
     return combined[:7]
 
 
-# 🔥 RERANKING COM LLM (MISTRAL) — devolve (score, doc)
-def rerank_documents(query, docs):
-    llm = ChatOllama(model="mistral", temperature=0)
+# Dynamic Threshold PRO
+def dynamic_threshold(scores):
+    """
+    Adaptive confidence check based on score distribution.
+    Returns True if the system should trust the top score.
+    """
 
-    scored = []
+    if not scores:
+        return False
 
-    for d in docs:
-        if not hasattr(d, "page_content"):
-            continue
+    best = scores[0]
+    second = scores[1] if len(scores) > 1 else 0
+    mean_score = sum(scores) / len(scores)
+    gap = best - second
 
-        prompt = f"""
-Pergunta: {query}
+    # Rule 1: absolute minimum
+    if best < 3.0:
+        return False
 
-Texto do documento:
-{d.page_content}
+    # Rule 2: confidence gap too small
+    if gap < 0.5:
+        return False
 
-Avalia de 0 a 10 o quão relevante este documento é para responder à pergunta.
-Responde apenas com um número.
-"""
+    # Rule 3: best score not significantly above average
+    if best < mean_score + 0.5:
+        return False
 
-        score_text = llm.invoke(prompt).content.strip()
-
-        try:
-            score = float(score_text)
-        except:
-            score = 0.0
-
-        scored.append((score, d))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
-
-    return scored[:3]
+    return True
 
 
+# Build the full QA pipeline
 def create_qa_chain(vectordb, docs):
-    print("\n=== DEBUG: A criar cadeia de QA (HÍBRIDA + RERANKING + THRESHOLD) ===")
+    print("\n=== DEBUG: Creating QA chain (HYBRID + RERANKING PRO + DYNAMIC THRESHOLD + CONTEXT COMPRESSION) ===")
 
     semantic_retriever = vectordb.as_retriever(search_kwargs={"k": 5})
 
@@ -169,41 +176,53 @@ def create_qa_chain(vectordb, docs):
 
     llm = ChatOllama(model="llama3", temperature=0)
 
-    prompt = ChatPromptTemplate.from_template("""
-Responde usando APENAS os documentos fornecidos.
-Se não encontrares a resposta, diz: "Não encontrei essa informação nos documentos."
+    reranker = LLMReranker(model="mistral", temperature=0)
 
-Documentos:
+    compressor = ContextCompressor(model="mistral", temperature=0)
+
+    prompt = ChatPromptTemplate.from_template("""
+Answer ONLY using the provided documents.
+If the answer is not found, say: "I did not find that information in the documents."
+
+Documents:
 {context}
 
-Pergunta:
+Question:
 {input}
 """)
 
     document_chain = create_stuff_documents_chain(llm, prompt)
 
-    THRESHOLD = 4.0  # score mínimo de confiança
-
     def qa_call(input_dict):
         query = input_dict["input"]
 
         retrieved = hybrid_search(query, semantic_retriever, bm25)
+        if not retrieved:
+            return "I did not find that information in the documents."
 
-        scored_docs = rerank_documents(query, retrieved)
+        scored_docs = reranker.rerank(query, retrieved, top_k=3)
+        if not scored_docs:
+            return "I did not find that information in the documents."
 
-        best_score = scored_docs[0][0] if scored_docs else 0.0
+        scores = [score for score, doc in scored_docs]
 
-        if best_score < THRESHOLD:
-            return "Não encontrei essa informação nos documentos."
+        if not dynamic_threshold(scores):
+            return "I did not find that information in the documents."
 
-        top_docs = [doc for score, doc in scored_docs]
+        # Context Compression PRO
+        compressed_docs = []
+        for score, doc in scored_docs:
+            compressed_text = compressor.compress(query, doc.page_content)
+            doc.page_content = compressed_text
+            compressed_docs.append(doc)
 
-        return document_chain.invoke({"context": top_docs, "input": query})
+        return document_chain.invoke({"context": compressed_docs, "input": query})
 
-    print("✔ Cadeia de QA híbrida + reranking + threshold criada.")
+    print("✔ QA chain with Hybrid Retrieval + Reranking PRO + Dynamic Threshold + Context Compression created.")
     return qa_call
 
 
+# Main program loop
 def main():
     if not os.path.exists(DB_FOLDER):
         docs = load_documents()
@@ -215,21 +234,21 @@ def main():
     qa = create_qa_chain(vectordb, docs)
 
     while True:
-        query = input("\nPergunta: ")
-        if query.lower() in ["sair", "exit", "quit"]:
+        query = input("\nQuestion: ")
+        if query.lower() in ["exit", "quit"]:
             break
 
         corrected, full_query = process_query(query)
 
-        print("\n=== Pergunta corrigida ===")
+        print("\n=== Corrected question ===")
         print(corrected)
 
-        print("\n=== Query combinada ===")
+        print("\n=== Combined query ===")
         print(full_query)
 
         result = qa({"input": full_query})
 
-        print("\nResposta:", result)
+        print("\nAnswer:", result)
 
 
 if __name__ == "__main__":
